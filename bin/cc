@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# cc — Claude proxy with CMUX workspace integration
+#
+#   Wraps the Claude CLI bundled with CMUX. When running inside a CMUX
+#   terminal it:
+#     • Sets the workspace color to Orange and renames the tab
+#     • Runs a background token tracker that updates CMUX every 8 s
+#     • Shows final token totals via a CMUX notification on exit
+#
+# Usage: cc [claude-options...]
+
+set -euo pipefail
+
+PROXY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$PROXY_DIR/config/proxy.conf"
+source "$PROXY_DIR/lib/cmux-ui.sh"
+
+# ── resolve model ─────────────────────────────────────────────────────────────
+MODEL="$CLAUDE_DEFAULT_MODEL"
+args=("$@")
+for (( i=0; i < ${#args[@]}; i++ )); do
+    case "${args[$i]}" in
+        --model|-m)
+            [[ $((i+1)) -lt ${#args[@]} ]] && MODEL="${args[$((i+1))]}"
+            ;;
+        --model=*)
+            MODEL="${args[$i]#--model=}"
+            ;;
+    esac
+done
+
+# ── CMUX setup ────────────────────────────────────────────────────────────────
+cmux_setup_agent_ui "Claude" "$MODEL" "$CLAUDE_COLOR"
+
+# ── start background token tracker ────────────────────────────────────────────
+TRACKER_PID=""
+if cmux_is_active; then
+    python3 "$PROXY_DIR/lib/token-tracker.py" \
+        "$(pwd)" "Claude" "$MODEL" \
+        "${CMUX_WORKSPACE_ID:-}" "${CMUX_SOCKET_PATH:-}" \
+        </dev/null >/dev/null 2>&1 &
+    TRACKER_PID=$!
+fi
+
+# ── cleanup on exit ───────────────────────────────────────────────────────────
+_cleanup() {
+    [[ -n "$TRACKER_PID" ]] && kill "$TRACKER_PID" 2>/dev/null || true
+    # Brief pause so the final token update can be written
+    sleep 0.5
+    cmux_teardown_agent_ui
+    if cmux_is_active; then
+        cmux_notify "Claude session ended" "Model: ${MODEL}"
+    fi
+}
+trap _cleanup EXIT
+
+# ── run Claude ────────────────────────────────────────────────────────────────
+exec "$CLAUDE_BIN" "$@"

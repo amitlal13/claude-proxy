@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# gemini — Gemini CLI proxy with CMUX workspace integration
+#
+#   Wraps the Google Gemini CLI. When running inside a CMUX terminal it:
+#     • Sets the workspace color to Teal and renames the tab
+#     • Restores UI state when the session ends
+#
+# Usage: gemini [gemini-cli-options...]
+
+set -euo pipefail
+
+PROXY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$PROXY_DIR/config/proxy.conf"
+source "$PROXY_DIR/lib/cmux-ui.sh"
+
+# ── locate Gemini CLI ─────────────────────────────────────────────────────────
+GEMINI_REAL_BIN=""
+for candidate in \
+    "$(command -v gemini-cli 2>/dev/null)" \
+    "$HOME/.local/bin/gemini" \
+    "/opt/homebrew/bin/gemini" \
+    "/usr/local/bin/gemini"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+        GEMINI_REAL_BIN="$candidate"
+        break
+    fi
+done
+
+if [[ -z "$GEMINI_REAL_BIN" ]]; then
+    echo "❌ Gemini CLI not found."
+    echo ""
+    echo "Install it with one of:"
+    echo "  npm install -g @google/gemini-cli"
+    echo "  brew install gemini-cli  (if available)"
+    echo ""
+    exit 1
+fi
+
+# ── resolve model ─────────────────────────────────────────────────────────────
+MODEL="$GEMINI_DEFAULT_MODEL"
+args=("$@")
+for (( i=0; i < ${#args[@]}; i++ )); do
+    case "${args[$i]}" in
+        --model|-m)
+            [[ $((i+1)) -lt ${#args[@]} ]] && MODEL="${args[$((i+1))]}"
+            ;;
+        --model=*)
+            MODEL="${args[$i]#--model=}"
+            ;;
+    esac
+done
+
+# ── CMUX setup ────────────────────────────────────────────────────────────────
+cmux_setup_agent_ui "Gemini" "$MODEL" "$GEMINI_COLOR"
+
+# ── cleanup on exit ───────────────────────────────────────────────────────────
+_cleanup() {
+    cmux_teardown_agent_ui
+    if cmux_is_active; then
+        cmux_notify "Gemini session ended" "Model: ${MODEL}"
+    fi
+}
+trap _cleanup EXIT
+
+# ── run Gemini ────────────────────────────────────────────────────────────────
+exec "$GEMINI_REAL_BIN" "$@"
